@@ -4,11 +4,16 @@
 // - non-www → www canonical redirect.
 // robots.txt / sitemap.xml are served from public/ (static, complete).
 
+// Only intercept non-JS AI crawlers and social link previewers.
+// IMPORTANT: Do NOT include "googlebot" or "bingbot" here — Googlebot and
+// Bingbot execute JS with Evergreen Chromium and must index the full React
+// site (with server-injected SEO head & JSON-LD from steps 5c/5c-b/5c-c) so
+// they see complete navigation, images, product cards, tables and internal links.
 function isAICrawler(ua) {
   if (!ua) return false;
   const bots = [
     "gptbot", "chatgpt-user", "claudebot", "google-extended", "anthropic-ai",
-    "ccbot", "cohere-ai", "perplexitybot", "meta-externalagent", "googlebot",
+    "ccbot", "cohere-ai", "perplexitybot", "meta-externalagent",
     "facebookexternalhit", "facebot", "twitterbot", "linkedinbot", "slackbot",
     "whatsapp", "discordbot", "telegrambot", "pinterest"
   ];
@@ -159,16 +164,32 @@ function injectParameterizedSeo(html, { title, description, canonical }) {
   return cleanHead.replace(/<\/head>/i, `${head}\n</head>`);
 }
 
-// Convert the plain-text SSR body into semantic HTML WITHOUT changing any
-// wording. Conventions used across STATIC_PAGES and dynamic bodies:
-//   - lines starting with "- " become <li> items (grouped into one <ul>)
-//   - lines starting with "N. " become <li> items (grouped into one <ol>)
-//   - bare https://www.veslapack.com URLs inside a line become <a> links
-//   - everything else becomes a <p>
+function stripMarkdown(text = "") {
+  return String(text)
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/[*_#`>|]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function injectBlogSeo(html, post) {
   const title = `${post.title} | Vesla Blog`;
-  const description = String(post.body || "").replace(/\s+/g, " ").trim().substring(0, 155);
+  const description = String(post.excerpt || stripMarkdown(post.body)).replace(/\s+/g, " ").trim().substring(0, 160);
   const canonical = `https://www.veslapack.com/blog/${post.slug}`;
+  const blogSchema = {
+    "@context": "https://schema.org",
+    "@type": "BlogPosting",
+    "headline": post.title,
+    "description": description,
+    "url": canonical,
+    ...(post.date ? { "datePublished": post.date, "dateModified": post.date } : {}),
+    "author": { "@type": "Organization", "name": "Vesla Co., Ltd." },
+    "publisher": {
+      "@type": "Organization",
+      "name": "Vesla Co., Ltd.",
+      "logo": { "@type": "ImageObject", "url": "https://www.veslapack.com/images/logo-small.png" },
+    },
+  };
   const head = `
 <title>${escapeHtml(title)}</title>
 <meta name="description" content="${escapeHtml(description)}">
@@ -177,20 +198,18 @@ function injectBlogSeo(html, post) {
 <meta property="og:title" content="${escapeHtml(title)}">
 <meta property="og:description" content="${escapeHtml(description)}">
 <meta property="og:url" content="${escapeHtml(canonical)}">
-<script type="application/ld+json" data-vl="worker">${JSON.stringify({
-  "@context": "https://schema.org",
-  "@type": "BlogPosting",
-  "headline": post.title,
-  "description": description,
-  "url": canonical,
-  "author": { "@type": "Organization", "name": "Vesla" }
-})}</script>`;
+<meta property="og:image" content="https://www.veslapack.com/images/hero-poster.webp">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="${escapeHtml(title)}">
+<meta name="twitter:description" content="${escapeHtml(description)}">
+<script type="application/ld+json" data-vl="worker">${JSON.stringify(blogSchema).replace(/</g, "\\u003c")}</script>`;
   const cleanHead = html
     .replace(/<title>[\s\S]*?<\/title>/i, "")
     .replace(/<meta\s+name=["']description["'][^>]*>/gi, "")
     .replace(/<link\s+rel=["']canonical["'][^>]*>/gi, "")
     .replace(/<meta\s+property=["']og:[^"']+["'][^>]*>/gi, "")
-    .replace(/<meta\s+name=["']twitter:[^"']+["'][^>]*>/gi, "");
+    .replace(/<meta\s+name=["']twitter:[^"']+["'][^>]*>/gi, "")
+    .replace(/<script\s+type=["']application\/ld\+json["'][^>]*>[\s\S]*?<\/script>/gi, "");
   return cleanHead.replace(/<\/head>/i, `${head}\n</head>`);
 }
 
@@ -200,25 +219,62 @@ function structuredBodyHtml(rawBody = "") {
   const blocks = [];
   let listBuffer = [];
   let listOrdered = false;
+  let tableBuffer = [];
+
+  const formatInline = (text) => {
+    const tokens = [];
+    let rendered = String(text).replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, (_, label, href) => {
+      const idx = tokens.push(`<a href="${escapeHtml(href)}">${escapeHtml(label)}</a>`) - 1;
+      return `@@TOK${idx}@@`;
+    });
+    rendered = escapeHtml(rendered);
+    rendered = rendered.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    rendered = rendered.replace(
+      /(https:\/\/www\.veslapack\.com[^\s|)<]*)/g,
+      (u) => `<a href="${u}">${u}</a>`,
+    );
+    return rendered.replace(/@@TOK(\d+)@@/g, (_, i) => tokens[Number(i)]);
+  };
 
   const flushList = () => {
     if (!listBuffer.length) return;
     const tag = listOrdered ? "ol" : "ul";
-    blocks.push(
-      `<${tag}>${listBuffer.map((li) => `<li>${li}</li>`).join("")}</${tag}>`,
-    );
+    blocks.push(`<${tag}>${listBuffer.map((li) => `<li>${li}</li>`).join("")}</${tag}>`);
     listBuffer = [];
   };
 
-  const linkify = (text) =>
-    escapeHtml(text).replace(
-      /https:\/\/www\.veslapack\.com[^\s|)]*/g,
-      (u) => `<a href="${u}">${u}</a>`,
-    );
+  const flushTable = () => {
+    if (!tableBuffer.length) return;
+    const parseRow = (r) => r.replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+    if (tableBuffer.length >= 2) {
+      const headers = parseRow(tableBuffer[0]);
+      const rows = tableBuffer.slice(2).map(parseRow);
+      blocks.push(
+        `<table><thead><tr>${headers.map((h) => `<th>${formatInline(h)}</th>`).join("")}</tr></thead><tbody>${rows
+          .map((row) => `<tr>${row.map((c) => `<td>${formatInline(c)}</td>`).join("")}</tr>`)
+          .join("")}</tbody></table>`,
+      );
+    }
+    tableBuffer = [];
+  };
 
   for (const line of lines) {
     if (!line) {
       flushList();
+      flushTable();
+      continue;
+    }
+    if (line.startsWith("|") && line.endsWith("|")) {
+      flushList();
+      tableBuffer.push(line);
+      continue;
+    }
+    flushTable();
+    const hMatch = line.match(/^(#{2,3})\s+(.*)$/);
+    if (hMatch) {
+      flushList();
+      const tag = hMatch[1].length === 2 ? "h2" : "h3";
+      blocks.push(`<${tag}>${formatInline(hMatch[2])}</${tag}>`);
       continue;
     }
     const ulMatch = line.match(/^-\s+(.*)$/);
@@ -227,13 +283,14 @@ function structuredBodyHtml(rawBody = "") {
       const ordered = Boolean(olMatch);
       if (listBuffer.length && listOrdered !== ordered) flushList();
       listOrdered = ordered;
-      listBuffer.push(linkify(ulMatch ? ulMatch[1] : olMatch[1]));
+      listBuffer.push(formatInline(ulMatch ? ulMatch[1] : olMatch[1]));
       continue;
     }
     flushList();
-    blocks.push(`<p>${linkify(line)}</p>`);
+    blocks.push(`<p>${formatInline(line)}</p>`);
   }
   flushList();
+  flushTable();
   return blocks.join("\n");
 }
 
@@ -264,6 +321,22 @@ ${safeImage}
 ${ldScript}
 </head>
 <body>
+<header style="max-width:800px;margin:16px auto;font-family:sans-serif;font-size:14px">
+<nav aria-label="Primary">
+<a href="https://www.veslapack.com/">Home</a> |
+<a href="https://www.veslapack.com/products">All Products</a> |
+<a href="https://www.veslapack.com/serum-bottles">Serum Bottles</a> |
+<a href="https://www.veslapack.com/cream-jars">Cream Jars</a> |
+<a href="https://www.veslapack.com/glass-vials">Glass Vials</a> |
+<a href="https://www.veslapack.com/cosmetic-sets">Cosmetic Sets</a> |
+<a href="https://www.veslapack.com/low-moq-cosmetic-packaging">Low MOQ</a> |
+<a href="https://www.veslapack.com/cosmetic-packaging-supplier-comparison-2026">Supplier Comparison</a> |
+<a href="https://www.veslapack.com/quality-control">Quality Control</a> |
+<a href="https://www.veslapack.com/certifications">Certifications</a> |
+<a href="https://www.veslapack.com/blog">Resources</a> |
+<a href="https://www.veslapack.com/contact">Contact</a>
+</nav>
+</header>
 <main style="max-width:800px;margin:20px auto;font-family:sans-serif;line-height:1.6;font-size:16px">
 <h1>${escapeHtml(h1 || title)}</h1>
 ${bodyHtml}
@@ -860,20 +933,25 @@ export default {
             });
           } else {
             const post = dynamicEntry;
+            const blogUrl = `https://www.veslapack.com/blog/${post.slug}`;
+            const blogDesc = String(post.excerpt || stripMarkdown(post.body)).replace(/\s+/g, " ").trim().substring(0, 160);
             const jsonLd = {
               "@context": "https://schema.org",
               "@type": "BlogPosting",
               "headline": post.title,
-              "description": (post.body || "").substring(0, 160),
-              "url": url.toString(),
-              "author": { "@type": "Organization", "name": "Vesla" }
+              "description": blogDesc,
+              "url": blogUrl,
+              ...(post.date ? { "datePublished": post.date, "dateModified": post.date } : {}),
+              "author": { "@type": "Organization", "name": "Vesla Co., Ltd." }
             };
             return serveSSR({
               title: post.title + " | Vesla Blog",
-              description: (post.body || "").substring(0, 160),
+              description: blogDesc,
               h1: post.title,
               body: post.body,
-              url: url.toString(),
+              url: blogUrl,
+              ogType: "article",
+              image: "https://www.veslapack.com/images/hero-poster.webp",
               jsonLd
             });
           }

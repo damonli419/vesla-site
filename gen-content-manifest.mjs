@@ -29,21 +29,20 @@ const email = "sale@veslapack.com";
 const phone = "+86 19926004078";
 const address = "11th Floor, Building 5, Guangzhou, Guangdong, China";
 
-// Parse product list
-const productRegex = /\{\s*id: "([^"]+)"[\s\S]*?name: "([^"]+)"[\s\S]*?capacity: "([^"]+)"[\s\S]*?description: "([^"]+)"/g;
-const products = [];
-let pm;
-while ((pm = productRegex.exec(productsSrc)) !== null) {
-  products.push({ id: pm[1], name: pm[2], capacity: pm[3], desc: pm[4].substring(0, 200) });
-}
+// Build readable summaries directly from canonical data modules.
+const products = canonicalProducts.map((p) => ({
+  id: p.id,
+  name: p.name,
+  capacity: p.capacity,
+  desc: String(p.description || "").substring(0, 200),
+}));
 
-// Parse blog list
-const blogRegex = /slug: "([^"]+)"[\s\S]*?title: \{ en: "([^"]+)"[\s\S]*?excerpt: \{ en: "([^"]+)"[\s\S]*?body: \{ en: "([^"]+)"\}/g;
-const blogs = [];
-let bm;
-while ((bm = blogRegex.exec(contentSrc)) !== null) {
-  blogs.push({ slug: bm[1], title: bm[2], excerpt: bm[3], body: bm[4].substring(0, 600) });
-}
+const blogs = canonicalBlogs.map((b) => ({
+  slug: b.slug,
+  title: b.title.en,
+  excerpt: b.excerpt.en,
+  body: String(b.body.en || "").substring(0, 600),
+}));
 
 // Parse FAQ
 const faqRegex = /q: \{ en: "(How|Can|Do|Are|What|Why|Is|Where)[^"]*"[^}]*\},\s*a: \{ en: "([^"]*)"\}/g;
@@ -116,6 +115,10 @@ manifest.product_entries = canonicalProducts.map((p) => ({
 manifest.blog_entries = canonicalBlogs.map((b) => ({
   slug: b.slug,
   title: b.title.en,
+  excerpt: b.excerpt.en,
+  date: b.date,
+  category: b.category,
+  keywords: b.keywords || [],
   body: b.body.en,
 }));
 
